@@ -7,6 +7,8 @@ get every 1.x release as soon as it is tagged.
 
 ## [Unreleased]
 
+## [1.5.3] - 2026-12-23
+
 ### Changed
 
 - The jq program and the scripts live in `scripts/` instead of inside the
@@ -152,7 +154,8 @@ get every 1.x release as soon as it is tagged.
 - The install command, buttons, banner and footer are inputs, with
   `{version}`, `{minor}`, `{tag}` and `{repo_url}` placeholders.
 
-[Unreleased]: https://github.com/Pepebits/release-announce/compare/v1.5.2...HEAD
+[Unreleased]: https://github.com/Pepebits/release-announce/compare/v1.5.3...HEAD
+[1.5.3]: https://github.com/Pepebits/release-announce/compare/v1.5.2...v1.5.3
 [1.5.2]: https://github.com/Pepebits/release-announce/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/Pepebits/release-announce/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/Pepebits/release-announce/compare/v1.4.0...v1.5.0
