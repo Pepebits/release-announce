@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the message for each fixture exactly as announce.yml does and asserts
+# Builds the message for each fixture with the scripts announce.yml runs and asserts
 # on the JSON. Run from anywhere: test/run.sh
 set -euo pipefail
 
@@ -7,17 +7,12 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 
-# The program lives inline in the workflow (see the comment there); pull out
-# the lines of its heredoc, minus the YAML indentation.
-sed -n "/<<'JQ'/,/^ *JQ\$/p" "$root/.github/workflows/announce.yml" | sed '1d;$d' | sed 's/^          //' > "$out/announce.jq"
-[ -s "$out/announce.jq" ] || { echo "could not find the jq program in announce.yml"; exit 1; }
-
 # build <mode> <notes file> <name> <tag> [extra jq args…] > $out/<name>.json
 # VERSION overrides the version taken from the tag, for prefixed tags.
 build() {
   local mode="$1" notes="$2" name="$3" tag="$4"; shift 4
   local version="${VERSION:-${tag#v}}"
-  jq -R -s -f "$out/announce.jq" \
+  jq -R -s -f "$root/scripts/announce.jq" \
     --arg mode "$mode" --arg chat_id -100123 --arg tag "$tag" \
     --arg version "$version" --arg minor "$(cut -d. -f1,2 <<< "$version")" \
     --arg subject "$(cat "$out/subject.txt")" \
@@ -478,14 +473,12 @@ check emoji 'whole words, and a title keeps its own emoji' '[.rich_message.block
   "📝 Address book","📝 Prefixes","📝 Renewed","🚀 Features","⚡ Performance"]'
 
 # --- the input check, run as the workflow's first step ------------------------
-sed -n '/- name: Check the inputs/,/^$/p' "$root/.github/workflows/announce.yml" | sed '1,2d' | sed 's/^          //' > "$out/check.sh"
-grep -q TAG_PREFIX "$out/check.sh" || { echo "could not find the input check in announce.yml"; exit 1; }
 # tag_check <expected: ok|rejected> <tag_prefix> <tag>
 tag_check() {
   local got=rejected
   if GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=Pepebits/demo \
        NOTES_SOURCE=tag CHAT=test BUTTONS='[]' BANNER_URL='' FOLD=always MESSAGE_THREAD_ID='' TAG_PREFIX="$2" TAG="$3" \
-       bash "$out/check.sh" > /dev/null 2>&1; then got=ok; fi
+       bash "$root/scripts/check-inputs.sh" > /dev/null 2>&1; then got=ok; fi
   if [ "$got" = "$1" ]; then echo "ok   check: prefix '$2', tag '$3' $1"
   else echo "FAIL check: prefix '$2', tag '$3' should be $1, was $got"; fails=$((fails + 1)); fi
 }
@@ -509,7 +502,7 @@ buttons_check() {
   if GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=Pepebits/demo \
        NOTES_SOURCE="${NOTES_SOURCE:-tag}" CHAT="${CHAT:-test}" BUTTONS="$2" BANNER_URL="${BANNER_URL:-}" \
        FOLD="${FOLD:-always}" MESSAGE_THREAD_ID="${MESSAGE_THREAD_ID:-}" TAG_PREFIX='' TAG=v1.2.3 \
-       bash "$out/check.sh" > /dev/null 2>&1; then got=ok; fi
+       bash "$root/scripts/check-inputs.sh" > /dev/null 2>&1; then got=ok; fi
   if [ "$got" = "$1" ]; then echo "ok   check: ${3:-buttons $2} $1"
   else echo "FAIL check: buttons $2 should be $1, was $got"; fails=$((fails + 1)); fi
 }
@@ -549,10 +542,51 @@ CHAT=everyone buttons_check rejected '[]' 'chat everyone'
 BANNER_URL=http://e.com/b.png buttons_check rejected '[]' 'banner_url over http'
 BANNER_URL=https://e.com/b.png buttons_check ok '[]' 'banner_url over https'
 
+# --- the build step, in a repository with real tags ---------------------------
+repo="$out/repo"; mkdir -p "$repo/docs"
+(
+  cd "$repo"; git init -q; git config user.name t; git config user.email t@example.com; git config commit.gpgsign false; git config tag.gpgsign false
+  printf '## [1.2.3] - 2026-01-01\n\n### Fixed\n\n- at the tag\n' > CHANGELOG.md; echo x > docs/banner.png
+  git add .; git commit -qm 'a commit subject'
+  git tag -a v1.2.3 -m 'The subject' -m '- a note'; git tag v1.2.4
+  printf '## [1.2.3]\n\n- moved on\n' > CHANGELOG.md; git commit -qam later
+)
+# built <name> <env…>: runs it, leaving its files in $out/built-<name>
+built() {
+  local tmp="$out/built-$1"; shift; mkdir -p "$tmp"; : > "$tmp/output"
+  (cd "$repo" && env RUNNER_TEMP="$tmp" GITHUB_OUTPUT="$tmp/output" GITHUB_SERVER_URL=https://github.com GITHUB_REPOSITORY=Pepebits/demo \
+    TAG=v1.2.3 TAG_PREFIX='' PROJECT_NAME=demo NOTES_SOURCE=tag CHANGELOG_PATH=CHANGELOG.md INSTALL_TITLE=Install INSTALL_COMMAND='npm i x@{version}' \
+    INSTALL_LANGUAGE=bash BUTTONS='[]' BANNER_PATH=docs/banner.png BANNER_URL='' FOOTER='' FOLD=always MESSAGE_THREAD_ID=42 DISABLE_NOTIFICATION=true \
+    PROTECT_CONTENT=false CHAT=announcements DRY_RUN=false TELEGRAM_BOT_TOKEN=t TELEGRAM_CHAT_ID=-1 TELEGRAM_TEST_CHAT_ID='' \
+    "$@" "$root/scripts/build-message.sh" > "$tmp/log" 2>&1) || echo "exit $?" >> "$tmp/log"
+}
+# expect <name> <description> <command…>: the command must succeed
+expect() {
+  local name="$1" what="$2"; shift 2
+  if "$@" > /dev/null; then echo "ok   build: $name: $what"; else echo "FAIL build: $name: $what"; fails=$((fails + 1)); fi
+}
+built tag
+expect tag 'subject, note and banner at the tag' jq -e '.chat_id == "-1" and .message_thread_id == 42 and .disable_notification and
+  .rich_message.blocks[0].photo.media == "https://raw.githubusercontent.com/Pepebits/demo/v1.2.3/docs/banner.png" and
+  .rich_message.blocks[3].text[1].text == "The subject" and .rich_message.blocks[4].type == "list"' "$out/built-tag/message.json"
+expect tag 'the same without the banner' jq -e --slurpfile m "$out/built-tag/message.json" '. == ($m[0] | .rich_message.blocks |= .[1:])' "$out/built-tag/no-banner.json"
+expect tag 'the plain-text fallback' jq -e '.text | startswith("🚀 demo 1.2.3\n✨ The subject\n\nInstall\nnpm i x@1.2.3")' "$out/built-tag/fallback.json"
+expect tag 'will be sent' grep -qx send=true "$out/built-tag/output"
+built changelog NOTES_SOURCE=changelog BANNER_URL='https://e.com/{owner}/{repo}/{minor}'
+expect changelog 'read at the tag, not at the branch' jq -e '[.. | strings] | any(. == "at the tag") and all(. != "moved on")' "$out/built-changelog/message.json"
+expect changelog 'banner_url filled in' jq -e '.rich_message.blocks[0].photo.media == "https://e.com/Pepebits/demo/1.2"' "$out/built-changelog/message.json"
+built light TAG=v1.2.4
+expect light 'a lightweight tag has no notes' jq -e '[.. | strings] | all(. != "a commit subject")' "$out/built-light/message.json"
+expect light 'and says so' grep -q 'lightweight tag' "$out/built-light/log"
+built dry DRY_RUN=true
+expect dry 'a dry run is not sent' test ! -s "$out/built-dry/output"
+built notest CHAT=test
+expect notest 'no test chat: not sent to the real one' test ! -s "$out/built-notest/output"
+built missing NOTES_SOURCE=changelog CHANGELOG_PATH=nope.md
+expect missing 'a missing changelog fails' grep -qx 'exit 1' "$out/built-missing/log"
+
 # --- the send step, against a fake Telegram -----------------------------------
 # A stand-in curl answers like the Bot API: FAKE_TELEGRAM says what it refuses.
-sed -n '/- name: Send to Telegram/,$p' "$root/.github/workflows/announce.yml" | sed -n '/run: |/,$p' | sed '1d' | sed 's/^          //' > "$out/send.sh"
-grep -q sendMessage "$out/send.sh" || { echo "could not find the send step in announce.yml"; exit 1; }
 mkdir -p "$out/bin"
 cat > "$out/bin/curl" <<'CURL'
 #!/usr/bin/env bash
@@ -594,8 +628,7 @@ send_case() {
   jq '.rich_message.blocks |= map(select(.type != "photo"))' "$tmp/message.json" > "$tmp/no-banner.json"
   cp "$out/plain.json" "$tmp/fallback.json"
   local code=0 log
-  # GitHub runs a step with bash -e.
-  log="$(PATH="$out/bin:$PATH" RUNNER_TEMP="$tmp" TELEGRAM_BOT_TOKEN=t FAKE_TELEGRAM="$2" bash -e "$out/send.sh" 2>&1)" || code=$?
+  log="$(PATH="$out/bin:$PATH" RUNNER_TEMP="$tmp" TELEGRAM_BOT_TOKEN=t FAKE_TELEGRAM="$2" bash "$root/scripts/send.sh" 2>&1)" || code=$?
   local calls; calls="$(paste -sd, "$tmp/calls")"
   if [ "$code" = "$4" ] && [ "$calls" = "$5" ] && grep -q -- "$6" <<< "$log"; then echo "ok   send: $1"
   else echo "FAIL send: $1 (exit $code, calls $calls, log: $log)"; fails=$((fails + 1)); fi
