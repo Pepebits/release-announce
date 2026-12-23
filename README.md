@@ -260,18 +260,22 @@ to curl over stdin, so it never shows up in a process list or an error message.
 
 Pin the major version, `@v1`. It moves with every compatible release; a patch
 or minor release never renames an input. Pin a full tag (`@v1.0.0`) or a
-commit sha to freeze it. The workflow is self-contained (the jq program that
-builds the message is inlined in it), so a pin covers everything that runs.
+commit sha to freeze it. The workflow checks out its own `scripts/` at the very
+commit being called, so a pin covers everything that runs. That needs github.com
+(GitHub Enterprise Server does not say which commit it is), and a private copy of
+this repository only works for callers whose `GITHUB_TOKEN` can read it.
 
 ## Development
 
-`test/run.sh` extracts the jq program from `announce.yml`, builds the message
+`announce.yml` holds the inputs and the steps; what they run is in `scripts/`:
+`check-inputs.sh`, `build-message.sh` with the jq program `announce.jq`, and
+`send.sh`. `test/run.sh` runs those same files. It builds the message
 from the fixtures in `test/fixtures/` (the notes of share-stories v2.0.0,
 search-builder's changelog, and two that use most of Markdown) and asserts on
 the JSON, checking every message it builds against Telegram's limits: 500
 blocks (list items and table rows included), 16 levels of nesting, and the
 fields a list item may carry. It also runs the workflow's input check against
-valid and invalid tags, buttons and options, and the send step, under
-`bash -e` as on the runner, against a stand-in `curl` for each fallback. It
-needs only `jq` 1.7 and bash. CI runs it, and lints the workflows with
-actionlint.
+valid and invalid tags, buttons and options, the build step in a repository
+with real tags, and the send step against a stand-in `curl` for each fallback.
+It needs only `jq` 1.7, git and bash. CI runs it, calls the workflow itself with
+`dry_run`, and lints the workflows and scripts with actionlint and shellcheck.

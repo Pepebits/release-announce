@@ -7,6 +7,12 @@ get every 1.x release as soon as it is tagged.
 
 ## [Unreleased]
 
+### Changed
+
+- The jq program and the scripts live in `scripts/` instead of inside the
+  workflow, which checks them out at the commit being called, so a pin still
+  covers everything that runs. The message is the same.
+
 ## [1.5.2] - 2026-12-23
 
 ### Fixed

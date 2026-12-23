@@ -1,0 +1,6 @@
+# job.workflow_repository and job.workflow_sha are documented by GitHub, but
+# actionlint 1.7.12 does not know them yet. Drop this once a release does.
+paths:
+  .github/workflows/announce.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'

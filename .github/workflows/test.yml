@@ -21,10 +21,21 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # Builds the message from the fixtures with the same jq program the
-      # workflow runs, and asserts on the JSON it produces.
+      # Runs the scripts the workflow runs, against fixtures, and asserts on
+      # what they produce.
       - name: Build and check the messages
         run: test/run.sh
+
+  # The workflow itself, called as a caller does: that it finds its own
+  # scripts and builds the message of a real tag. Nothing is sent.
+  dry-run:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/announce.yml
+    with:
+      tag: v1.5.2
+      notes_source: changelog
+      dry_run: true
 
   actionlint:
     runs-on: ubuntu-latest
@@ -34,7 +45,8 @@ jobs:
       - uses: actions/checkout@v7
 
       # Pinned, so a new lint rule cannot turn an unrelated change red. The
-      # image bundles shellcheck, which also reads the `run:` scripts.
+      # image bundles shellcheck, which reads the scripts too.
       - name: Lint the workflows
         run: |
           docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
+          docker run --rm -v "$PWD:/repo" -w /repo --entrypoint shellcheck rhysd/actionlint:1.7.12 scripts/*.sh
