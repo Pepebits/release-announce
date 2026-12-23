@@ -16,7 +16,8 @@ Top to bottom:
 3. The notes. Each section ("Fixes" over a list, or `### Fixed` in a
    changelog) is folded into a collapsed section with an emoji (✨ added or
    features, 🔄 changed, ⚠️ deprecated, upgrade or breaking notes, 🗑️ removed,
-   🐛 fixed, 🔒 security, 📦 dependencies, 📝 anything else), so a long list
+   🐛 fixed, 🔒 security, 📦 dependencies, 📝 anything else; a title that starts
+   with an emoji keeps its own), so a long list
    does not bury the rest; `fold` can leave short ones open. An "Upgrade
    note:" or "Breaking note:" paragraph is folded the same way under a ⚠️
    title; what follows its blank line stays in sight. Wrapped lines are joined
@@ -28,9 +29,11 @@ Top to bottom:
 
 Notes are sent as structured blocks, never as Markdown or HTML, so nothing in
 a changelog can break the message. The inline Markdown changelogs use is read
-into real formatting: `code` spans, `[text](https://…)` and `<https://…>` links,
-bare `https://` URLs, `**bold**` or `__bold__`, `*italic*` or `_italic_`, and
-`~~strikethrough~~`, nested as written. A `\*` escape, and any other
+into real formatting: `code` spans, `[text](https://…)`, `[text][name]` and
+`<https://…>` links, bare `https://` URLs, `**bold**` or `__bold__`, `*italic*`
+or `_italic_`, and `~~strikethrough~~`, nested as written. A relative link such
+as `[guide](docs/guide.md)` points at the file on GitHub, at the tag, and an
+image becomes a link to it. A `\*` escape, and any other
 punctuation such as `2 * 3` or `snake_case`, stays literal. Lists may use `-`,
 `*` or `+`, or be numbered (`1.`), and an indented item nests under the one
 above, up to five levels deep.
@@ -245,7 +248,9 @@ Give the caller a `workflow_dispatch` trigger as above and run it with
 
 The message is built before it is sent, so a failure there is a red run. Sending
 is deliberately forgiving: the release is already public by then, so a Telegram
-outage or a revoked bot is a warning, not a failed release. If Telegram refuses
+outage or a revoked bot is a warning, not a failed release. It tries again only
+when it could not connect or Telegram asked it to wait: after a timeout the
+message may already be posted, so it is not sent twice. If Telegram refuses
 the message itself, it is sent again without the banner, then as plain text
 (title, install command, a link to the notes and the buttons), with a warning
 saying why. The bot token goes

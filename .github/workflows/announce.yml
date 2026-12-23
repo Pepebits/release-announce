@@ -220,7 +220,8 @@ jobs:
           #            --arg notes_url (where the full notes are, linked when they are cut)
           # Optional: --arg fold (always | auto | never), --arg message_thread_id,
           #           --arg disable_notification true, --arg protect_content true,
-          #           --arg output plain (the plain-text fallback instead)
+          #           --arg output plain (the plain-text fallback instead),
+          #           --arg changelog_path (what relative links in a changelog start from)
           #
           # Needs Bot API 10.3 or later: blocks came in 10.2, the buttons block in 10.3.
           # Folded sections are `details` blocks, which the 10.5 change to expandable
@@ -232,6 +233,84 @@ jobs:
           # typed blocks and RichText pieces: still structured data, still no parse
           # mode.
 
+          # For each line, whether it opens a fenced code block ("open"), sits in one or
+          # closes it ("in"), or neither (false).
+          def fenced:
+            reduce .[] as $l ({open: null, out: []};
+              if .open == null then
+                ([$l | capture("^ *(?<f>`{3,}|~{3,})")] | first) as $m
+                | if $m then .open = $m.f | .out += ["open"] else .out += [false] end
+              else
+                .open as $o
+                | .out += ["in"]
+                | if ($l | test("^ *" + $o[0:1] + "{\($o | length),} *$")) then .open = null else . end
+              end)
+            | .out;
+
+          # Link reference definitions ("[1.0.0]: https://…", at the foot of a changelog)
+          # are invisible in Markdown, so they are dropped from the notes. "[core]: fixes"
+          # is not a link definition and stays.
+          def is_link_def:
+            test("^ {0,3}\\[[^\\]]+\\]: *<?(?:[a-z][a-z0-9+.-]*:|/|#|\\.)\\S*>?(?: +(?:\"[^\"]*\"|'[^']*'|\\([^)]*\\)))? *$"; "i");
+
+          # Lines without the <!-- comments --> that start one, over as many lines as they
+          # take. One inside fenced code stays, as does one that is never closed: it would
+          # take the rest of the notes with it.
+          def drop_comments:
+            . as $a
+            | (last(range(length) | select($a[.] | contains("-->"))) // -1) as $last
+            | reduce range(length) as $i ({fence: null, comment: false, out: []};
+                $a[$i] as $l
+                | if .comment then
+                    if ($l | contains("-->")) then
+                      .comment = false
+                      | ($l | sub("^.*?-->"; "")) as $rest
+                      | if ($rest | test("\\S")) then .out += [$rest] else . end
+                    else . end
+                  elif .fence != null then
+                    .fence as $f
+                    | .out += [$l]
+                    | if ($l | test("^ *" + $f[0:1] + "{\($f | length),} *$")) then .fence = null else . end
+                  elif $l | test("^ *<!--.*--> *$") then .
+                  elif $i < $last and ($l | test("^ *<!--") and (contains("-->") | not)) then .comment = true
+                  else
+                    .out += [$l]
+                    | .fence = (([$l | capture("^ *(?<f>`{3,}|~{3,})")] | first // {}).f)
+                  end)
+            | .out;
+
+          # The notes as every reading below takes them: Unix line endings, no comments.
+          split("\r\n") | join("\n") | split("\n") | drop_comments
+
+          # Where each [name]: https://… definition points, by lower-case name; the first
+          # of two wins. Read from the whole file, as a changelog keeps them at its foot,
+          # outside the version's own section.
+          | ((. as $a | fenced as $in
+              | reduce (range(length) | select($in[.] | not) | $a[.] | select(is_link_def)
+                        | capture("^ *\\[(?<name>[^\\]]+)\\]: *<?(?<url>[^\\s>]+)")
+                        | select(.url | test("^https?://"; "i") or (test("^(?:[a-z][a-z0-9+.-]*:|//)"; "i") | not))) as $d
+                  ({}; ($d.name | ascii_downcase) as $k | if has($k) then . else .[$k] = $d.url end))) as $refs
+          # The names as a pattern, so that only a defined one is ever taken for a link.
+          | ($refs | keys | sort_by(-length) | map(gsub("(?<c>[\\\\.\\[\\](){}*+?^$|#-])"; "\\\(.c)")) | join("|")
+             | if . == "" then "(?!)" else . end) as $ref_names
+          | join("\n")
+          |
+
+          # A link's target as an absolute URL. A relative one is a file at the tag, found
+          # from the changelog's own folder, or from the root for a tag's notes; "/x" is
+          # from the root and "#x" a heading of the notes, all as GitHub reads them.
+          def absolute:
+            if test("^https?://"; "i") then .
+            elif startswith("#") then $notes_url + .
+            else
+              capture("^(?<path>[^?#]*)(?<rest>.*)$") as $u
+              | (if $mode == "changelog" and ($u.path | startswith("/") | not)
+                 then ($ARGS.named.changelog_path // "") | split("/")[:-1] else [] end) as $folder
+              | reduce ($folder + ($u.path | split("/")))[] as $part (["blob", $tag];
+                  if $part == "" or $part == "." then . elif $part == ".." then .[:-1] else . + [$part] end)
+              | "\($repo_url)/\(join("/"))\($u.rest)"
+            end;
+
           # {version}, {minor}, {tag} and {repo_url} in a caller-supplied string.
           def subst:
             gsub("\\{version\\}"; $version)
@@ -240,21 +319,34 @@ jobs:
             | gsub("\\{repo_url\\}"; $repo_url);
 
           # Splits a line of notes into RichText, reading the inline Markdown that
-          # changelogs use: `code`, [text](https://…), <https://…>, bare https:// URLs,
-          # **bold** or __bold__, *italic* or _italic_, ~~strikethrough~~, and \-escaped
-          # punctuation, which stays literal. The rest stays plain, and a line with none
+          # changelogs use: `code`, [text](url), [text][name], <https://…>, bare https://
+          # URLs, **bold** or __bold__, *italic* or _italic_, ***both***,
+          # ~~strikethrough~~, and \-escaped punctuation, which stays literal. An image
+          # becomes a link to it, as only a block can show one. The rest stays plain, and a line with none
           # of it stays a bare string. Italic and __bold__ follow CommonMark's rule: no
           # space just inside the marks and no word character just outside, so 2 * 3,
           # *.js and snake_case stay literal. Styles nest (bold may hold italic or a
           # link), but code cannot sit inside them in Telegram, so a code span within
           # the marks is left beside the styled pieces around it.
           def rich:
-            def styled($style):
-              rich
-              | if type == "array" and any(.[]; type == "object" and .type == "code") then
-                  .[] | if type == "object" and .type == "code" then .
-                        else {type: $style, text: .} end
-                else {type: $style, text: .} end;
+            def wrapped($style):
+              def is_code: type == "object" and .type == "code";
+              if is_code then .
+              elif type == "array" and any(.[]; is_code) then
+                .[] | if is_code then . else {type: $style, text: .} end
+              else {type: $style, text: .} end;
+            def styled($style): rich | wrapped($style);
+            # A code span between spaces, as `` `x` `` needs, loses one on each side.
+            def code_text: if test("^ .*\\S.* $") then .[1:-1] else . end;
+            # The text of a link: an image inside it (a badge) leaves its description.
+            def link_label:
+              gsub("!\\[(?<alt>[^\\]]*)\\]\\([^)]*\\)"; .alt) | if test("\\S") then . else "image" end;
+            # A link's target, with parentheses in pairs, and its optional title.
+            "(?:[^()\\s<>]|\\([^()\\s]*\\))+" as $target
+            | "(?:https?://|(?![A-Za-z][A-Za-z0-9+.-]*:|//))" as $scheme
+            | "(?: +(?:\"[^\"]*\"|'[^']*'))?" as $title
+            | "(?:[^\\[\\]]|\\[[^\\[\\]]*\\])+" as $label
+            |
             # Adjacent plain pieces (an escape and the text around it) become one.
             def merged:
               reduce .[] as $p ([];
@@ -264,15 +356,20 @@ jobs:
             . as $s
             | [match(
                 "\\\\(?<esc>[!-/:-@\\[-`{-~])"
-                + "|`(?<code>[^`]+)`"
-                + "|\\[(?<link_text>[^\\]]+)\\]\\((?<link_url>https?://[^)\\s]+)\\)"
+                + "|(?<!`)(?<ticks>`+)(?!`)(?<code>.+?)(?<!`)\\k<ticks>(?!`)"
+                + "|!\\[(?<alt>[^\\]]*)\\]\\((?<image_url>\($scheme)\($target))\($title)\\)"
+                + "|\\[(?<link_text>\($label))\\]\\((?<link_url>\($scheme)\($target))\($title)\\)"
+                + "|\\[(?<ref_text>\($label))\\]\\[(?<ref>(?i:\($ref_names)))\\]"
+                + "|\\[(?<ref_only>(?i:\($ref_names)))\\](?:\\[\\])?"
                 + "|<(?<autolink>https?://[^>\\s]+)>"
+                + "|\\*\\*\\*(?<both>(?=\\S)[^*]+(?<=\\S))\\*\\*\\*"
+                + "|(?<![\\w_])___(?<both_>(?=\\S)[^_]+(?<=\\S))___(?![\\w_])"
                 + "|\\*\\*(?<bold>(?=\\S).+?(?<=\\S))\\*\\*"
                 + "|(?<![\\w_])__(?<bold_>(?=\\S).+?(?<=\\S))__(?![\\w_])"
                 + "|~~(?<strike>(?=\\S).+?(?<=\\S))~~"
                 + "|(?<![\\w*])\\*(?<italic>[^\\s*](?:[^*]*[^\\s*])?)\\*(?![\\w*])"
                 + "|(?<![\\w_])_(?<italic_>[^\\s_](?:[^_]*[^\\s_])?)_(?![\\w_])"
-                + "|(?<![\\w/])(?<bare>https?://[^\\s<>()\\[\\]]*[^\\s<>()\\[\\].,;:!?'\"])";
+                + "|(?<![\\w/])(?<bare>https?://(?:[^\\s<>()\\[\\]]|\\([^\\s<>()\\[\\]]*\\))*(?:[^\\s<>()\\[\\].,;:!?'\"]|\\([^\\s<>()\\[\\]]*\\)))";
                 "g")] as $m
             | if ($m | length) == 0 then $s
               else
@@ -282,10 +379,15 @@ jobs:
                      else . end)) as $c
                   | .out += (if $x.offset > .pos then [$s[.pos:$x.offset]] else [] end)
                   | .out += (if $c.esc then [$c.esc]
-                             elif $c.code then [{type: "code", text: $c.code}]
-                             elif $c.link_url then [{type: "url", text: $c.link_text, url: $c.link_url}]
+                             elif $c.code then [{type: "code", text: ($c.code | code_text)}]
+                             elif $c.image_url then [{type: "url", text: ($c.alt // "" | if . == "" then "image" else . end),
+                                                       url: ($c.image_url | absolute)}]
+                             elif $c.link_url then [{type: "url", text: ($c.link_text | link_label), url: ($c.link_url | absolute)}]
+                             elif $c.ref then [{type: "url", text: ($c.ref_text | link_label), url: ($refs[$c.ref | ascii_downcase] | absolute)}]
+                             elif $c.ref_only then [{type: "url", text: $c.ref_only, url: ($refs[$c.ref_only | ascii_downcase] | absolute)}]
                              elif $c.autolink then [{type: "url", text: $c.autolink, url: $c.autolink}]
                              elif $c.bare then [{type: "url", text: $c.bare, url: $c.bare}]
+                             elif $c.both // $c.both_ then [$c.both // $c.both_ | [styled("italic")] | .[] | wrapped("bold")]
                              elif $c.bold then [$c.bold | styled("bold")]
                              elif $c.bold_ then [$c.bold_ | styled("bold")]
                              elif $c.strike then [$c.strike | styled("strikethrough")]
@@ -302,19 +404,21 @@ jobs:
 
           # A section title gets an emoji matching what it holds; anything unrecognised
           # still gets one, so every section reads the same. Covers the tag notes'
-          # usual titles and every Keep a Changelog one.
+          # usual titles and every Keep a Changelog one. Whole words only: "Address book"
+          # adds nothing and "Prefixes" fixes nothing.
           def section_emoji:
             ascii_downcase as $t
-            | if ($t | test("fix|bug")) then "🐛"
-              elif ($t | test("feat|new|add")) then "✨"
-              elif ($t | test("secur|cve|advisor")) then "🔒"
-              elif ($t | test("break|upgrade|migrat|deprecat")) then "⚠️"
-              elif ($t | test("chang")) then "🔄"
-              elif ($t | test("remov")) then "🗑️"
-              elif ($t | test("depend")) then "📦"
+            | if ($t | test("\\b(?:(?:bug|hot)[ -]?)?fix(?:e[sd]|ing)?\\b|\\bbugs?\\b")) then "🐛"
+              elif ($t | test("\\b(?:feat(?:ure)?s?|new|add(?:s|ed|ing|itions?)?)\\b")) then "✨"
+              elif ($t | test("\\b(?:secur|cves?\\b|advisor)")) then "🔒"
+              elif ($t | test("\\b(?:break|upgrad|migrat|deprecat)")) then "⚠️"
+              elif ($t | test("\\bchang")) then "🔄"
+              elif ($t | test("\\bremov")) then "🗑️"
+              elif ($t | test("\\bdepend")) then "📦"
               else "📝" end;
 
-          def titled: "\(section_emoji) \(.)";
+          # A title that starts with an emoji of its own keeps that one.
+          def titled: if test("^\\s*[\\p{So}\\x{1F000}-\\x{1FAFF}]") then . else "\(section_emoji) \(.)" end;
 
           # --- Reading the notes into blocks ------------------------------------------
           #
@@ -464,27 +568,6 @@ jobs:
           # say) separates nothing.
           def trim_rules: until(length == 0 or .[-1].type != "divider"; .[:-1]);
 
-          # For each line, whether it opens a fenced code block ("open"), sits in one or
-          # closes it ("in"), or neither (false).
-          def fenced:
-            reduce .[] as $l ({open: null, out: []};
-              if .open == null then
-                ([$l | capture("^ *(?<f>`{3,}|~{3,})")] | first) as $m
-                | if $m then .open = $m.f | .out += ["open"] else .out += [false] end
-              else
-                .open as $o
-                | .out += ["in"]
-                | if ($l | test("^ *" + $o[0:1] + "{\($o | length),} *$")) then .open = null else . end
-              end)
-            | .out;
-
-          # Link reference definitions ("[1.0.0]: https://…", at the foot of a changelog)
-          # and one-line <!-- comments --> are invisible in Markdown, so they are dropped.
-          # "[core]: fixes" is not a link definition and stays.
-          def is_link_def:
-            test("^ {0,3}\\[[^\\]]+\\]: *<?(?:[a-z][a-z0-9+.-]*:|/|#|\\.)\\S*>?(?: +(?:\"[^\"]*\"|'[^']*'|\\([^)]*\\)))? *$"; "i");
-          def is_comment: test("^ *<!--.*--> *$");
-
           # The notes as segments: what sits at the top, sections and upgrade notes.
           #
           # In a changelog a section is a "### Fixed" heading and everything up to the next
@@ -501,7 +584,7 @@ jobs:
             fenced as $in
             | [to_entries[]
                | if $in[.key] == "in" then {l: .value, code: true}
-                 elif .value | is_link_def or is_comment then empty
+                 elif .value | is_link_def then empty
                  else {l: (.value | gsub("\t"; "    ") | sub("\\s+$"; "")), code: false} end] as $a
             | reduce range($a | length) as $i ({segs: [{kind: "top", lines: []}]};
                 $a[$i].l as $l
@@ -769,6 +852,7 @@ jobs:
                 --arg subject "${subject:-$TAG}" \
                 --arg repo_url "$repo_url" \
                 --arg notes_url "$notes_url" \
+                --arg changelog_path "$CHANGELOG_PATH" \
                 --arg project_name "$PROJECT_NAME" \
                 --arg install_title "$INSTALL_TITLE" \
                 --arg install_command "$INSTALL_COMMAND" \
@@ -821,15 +905,31 @@ jobs:
           # than on its command line: it never appears in `ps`, in a `set -x`
           # trace or in a curl error message. Secrets are masked in the log
           # anyway; this keeps it out of everything else.
+          #
+          # It tries again only when Telegram cannot have posted the message: no
+          # connection was made (curl's 5, 6, 7 and 35), or it asked to wait (429).
+          # After a timeout or a 5xx the message may be in the chat already, and
+          # curl's own --retry would post it again.
           send() {
-            rm -f "$RUNNER_TEMP/response.json"
-            printf 'url = "https://api.telegram.org/bot%s/%s"\n' "$TELEGRAM_BOT_TOKEN" "$1" \
-              | curl --config - --silent --show-error \
-                  --max-time 30 --retry 3 --retry-delay 5 \
-                  --header 'Content-Type: application/json' \
-                  --data-binary "@$2" \
-                  --output "$RUNNER_TEMP/response.json" \
-              || true
+            local try code wait
+            for try in 1 2 3 4; do
+              rm -f "$RUNNER_TEMP/response.json"
+              code=0
+              printf 'url = "https://api.telegram.org/bot%s/%s"\n' "$TELEGRAM_BOT_TOKEN" "$1" \
+                | curl --config - --silent --show-error --max-time 30 \
+                    --header 'Content-Type: application/json' \
+                    --data-binary "@$2" \
+                    --output "$RUNNER_TEMP/response.json" \
+                || code=$?
+              case "$code" in
+                0) wait="$(jq -r 'select(.error_code == 429) | .parameters.retry_after // 5' "$RUNNER_TEMP/response.json" 2>/dev/null)" || wait="" ;;
+                5 | 6 | 7 | 35) wait=5 ;;
+                *) wait="" ;;
+              esac
+              # A wait of over a minute does not fit in the job's five.
+              if [ -z "$wait" ] || [ "$wait" -gt 60 ] || [ "$try" = 4 ]; then break; fi
+              sleep "$wait"
+            done
             [ "$(jq -r '.ok' "$RUNNER_TEMP/response.json" 2>/dev/null)" = true ]
           }
           # An empty body, an HTML error page or no file at all is "no response".

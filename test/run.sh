@@ -411,6 +411,72 @@ VERSION=0.2.0 build changelog "$root/test/fixtures/CHANGELOG.md" mono demo-php-v
 check mono 'version is what follows the prefix' '.rich_message.blocks[0].text == ["🚀 demo ", {type:"bold", text:"0.2.0"}] and .rich_message.blocks[2].text == ["📅 ", {type:"italic", text:"2026-09-17"}]'
 check mono '{tag} keeps the prefix, {version} does not' '(.rich_message.blocks[] | select(.type == "buttons") | .buttons[0].url) == "https://github.com/Pepebits/demo/releases/tag/demo-php-v0.2.0" and (.rich_message.blocks[] | select(.type == "pre") | .text) == "composer require pepebits/demo:^0.2.0"'
 
+# --- Markdown as GitHub reads it: links, code, comments, line endings ---------
+cat > "$out/links.md" <<'MD'
+# Changelog
+
+## [1.2.3] - 2026-01-01
+
+<!-- a note
+### Hidden
+for editors --> 
+
+### Fixed
+
+- [guide](docs/guide.md#use) [up](../README.md) [root](/LICENSE) [here](#fixed) [issue](../../../../issues/9)
+- [thing][Docs], [docs][] and [1.2.3], but not [other] or [x][nope]
+- [w](https://en.wikipedia.org/wiki/A_(b)) https://en.wikipedia.org/wiki/C_(d). (https://e.com/x) [t](https://e.com "title")
+- ***both*** and ***a `c` b***
+- ``a `b` c`` and `` `x` `` and `plain`
+- ![shot](https://e.com/a.png) ![](img/b.png) [![badge](https://e.com/b.svg)](https://e.com/ci)
+- [m](mailto:a@b.c) [j](javascript:x) [p](//e.com)
+
+```html
+<!-- kept
+in code -->
+```
+
+### Open
+
+- x
+
+<!-- never closed
+
+[docs]: https://e.com/docs "Docs"
+[1.2.3]: https://e.com/compare
+MD
+no_extras=(--arg install_title x --arg install_command "" --arg install_language bash --argjson buttons '[]' --arg banner_url "" --arg footer "")
+build changelog "$out/links.md" links v1.2.3 "${no_extras[@]}" --arg changelog_path packages/php/CHANGELOG.md
+sed 's/$/\r/' "$out/links.md" > "$out/links-crlf.md"
+build changelog "$out/links-crlf.md" links_crlf v1.2.3 "${no_extras[@]}" --arg changelog_path packages/php/CHANGELOG.md
+printf '%s\n' '- [guide](docs/guide.md) and [here](#x)' > "$out/links-tag.txt"
+build tag "$out/links-tag.txt" links_tag v1.2.3 "${no_extras[@]}" --arg changelog_path packages/php/CHANGELOG.md
+item() { echo ".rich_message.blocks[3].blocks[0].items[$1].blocks[0].text"; }
+blob=https://github.com/Pepebits/demo/blob/v1.2.3
+check links 'a comment of several lines is dropped, headings in it too' '[.rich_message.blocks[3:5][].summary.text] == ["🐛 Fixed","📝 Open"]'
+check links 'relative links start from the changelog' "[$(item 0)[] | objects.url] == [\"$blob/packages/php/docs/guide.md#use\", \"$blob/packages/README.md\", \"$blob/LICENSE\", \"https://github.com/Pepebits/demo/releases/tag/v1.2.3#fixed\", \"https://github.com/Pepebits/demo/issues/9\"]"
+check links 'reference links, only the defined ones' "$(item 1) == [
+  {type:\"url\", text:\"thing\", url:\"https://e.com/docs\"}, \", \", {type:\"url\", text:\"docs\", url:\"https://e.com/docs\"},
+  \" and \", {type:\"url\", text:\"1.2.3\", url:\"https://e.com/compare\"}, \", but not [other] or [x][nope]\"]"
+check links 'parentheses in a url' "[$(item 2)[] | objects.url] == [\"https://en.wikipedia.org/wiki/A_(b)\", \"https://en.wikipedia.org/wiki/C_(d)\", \"https://e.com/x\", \"https://e.com\"]"
+check links 'bold italic, code beside it' "$(item 3) | .[0] == {type:\"bold\", text:{type:\"italic\", text:\"both\"}} and .[3] == {type:\"code\", text:\"c\"}"
+check links 'code with backticks inside' "[$(item 4)[] | objects.text] == [\"a \`b\` c\", \"\`x\`\", \"plain\"]"
+check links 'an image is a link to it' "[$(item 5)[] | objects | [.text, .url]] == [[\"shot\",\"https://e.com/a.png\"], [\"image\",\"$blob/packages/php/img/b.png\"], [\"badge\",\"https://e.com/ci\"]]"
+check links 'other schemes stay as written' "$(item 6) == \"[m](mailto:a@b.c) [j](javascript:x) [p](//e.com)\""
+check links 'a comment in code is kept' '.rich_message.blocks[3].blocks[1].text == "<!-- kept\nin code -->"'
+check links 'a comment never closed takes nothing with it' '.rich_message.blocks[4].blocks[0].items | length == 1'
+check links_tag 'a tag note links from the root' "[.. | objects.url? // empty] == [\"$blob/docs/guide.md\", \"https://github.com/Pepebits/demo/releases/tag/v1.2.3#x\"]"
+if cmp -s "$out/links.json" "$out/links_crlf.json"; then echo "ok   links_crlf: Windows line endings change nothing"
+else echo "FAIL links_crlf: Windows line endings change nothing"; fails=$((fails + 1)); fi
+
+# --- section emoji ------------------------------------------------------------
+{ printf '## [1.2.3]\n'; for title in 'Bug fixes' Hotfix Added 'New features' Security Deprecated Changed Removed Dependencies \
+    'Address book' Prefixes Renewed '🚀 Features' '⚡ Performance'; do printf '\n### %s\n\n- x\n' "$title"; done; } > "$out/emoji.md"
+build changelog "$out/emoji.md" emoji v1.2.3 "${no_extras[@]}"
+check emoji 'whole words, and a title keeps its own emoji' '[.rich_message.blocks[] | select(.type == "details") | .summary.text] == [
+  "🐛 Bug fixes","🐛 Hotfix","✨ Added","✨ New features","🔒 Security","⚠️ Deprecated","🔄 Changed","🗑️ Removed","📦 Dependencies",
+  "📝 Address book","📝 Prefixes","📝 Renewed","🚀 Features","⚡ Performance"]'
+
 # --- the input check, run as the workflow's first step ------------------------
 sed -n '/- name: Check the inputs/,/^$/p' "$root/.github/workflows/announce.yml" | sed '1,2d' | sed 's/^          //' > "$out/check.sh"
 grep -q TAG_PREFIX "$out/check.sh" || { echo "could not find the input check in announce.yml"; exit 1; }
@@ -510,10 +576,16 @@ case "$FAKE_TELEGRAM:$method" in
                         then echo '{"ok":false,"error_code":400,"description":"Bad Request: BUTTON_URL_INVALID"}'
                         else echo '{"ok":true,"result":{"message_id":7}}'; fi ;;
   nothing:*) exit 7 ;;
+  timeout:*) exit 28 ;;
+  busy:*) if [ -e "$RUNNER_TEMP/once" ]; then echo '{"ok":true,"result":{"message_id":7}}'
+          else touch "$RUNNER_TEMP/once"; echo '{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":3}}'; fi ;;
+  flood:*) echo '{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":900}}' ;;
   *) echo '{"ok":true,"result":{"message_id":7}}' ;;
 esac > "$output"
 CURL
-chmod +x "$out/bin/curl"
+# The waits between tries are noted down, not waited for.
+printf '#!/usr/bin/env bash\necho "wait $1" >> "$RUNNER_TEMP/calls"\n' > "$out/bin/sleep"
+chmod +x "$out/bin/curl" "$out/bin/sleep"
 # send_case <name> <FAKE_TELEGRAM> <banner: yes|no> <expected exit> <expected calls> <expected log pattern>
 send_case() {
   local tmp="$out/send-$1"; mkdir -p "$tmp"
@@ -535,7 +607,10 @@ send_case 'no banner to drop: plain text'  rich  no  0 'sendRichMessage 0,sendMe
 send_case 'outage: no retry, a warning'    down  yes 1 'sendRichMessage 1'                                     '::warning::Telegram announcement not sent: 502'
 send_case 'everything refused: a warning'  all   no  1 'sendRichMessage 0,sendMessage "plain",sendMessage "bare"' 'every fallback was refused too'
 send_case 'buttons refused: plain, bare'   keyboard no 0 'sendRichMessage 0,sendMessage "plain",sendMessage "bare"' 'a plain-text one without buttons instead'
-send_case 'no answer: nothing more sent'   nothing yes 1 'sendRichMessage 1'                                    'not sent: no response'
+send_case 'no connection: tried again'     nothing yes 1 'sendRichMessage 1,wait 5,sendRichMessage 1,wait 5,sendRichMessage 1,wait 5,sendRichMessage 1' 'not sent: no response'
+send_case 'timeout: may be posted, no retry' timeout yes 1 'sendRichMessage 1'                                 'not sent: no response'
+send_case 'asked to wait: tried again'     busy  yes 0 'sendRichMessage 1,wait 3,sendRichMessage 1'            'Sent as message 7'
+send_case 'asked to wait too long: stop'   flood yes 1 'sendRichMessage 1'                                     'not sent: 429'
 send_case 'refused, then no answer: stop'  silent yes 1 'sendRichMessage 1,sendRichMessage 0'                   'not sent: 400 .*then no response'
 
 # --- Telegram's limits, on every rich message built above ---------------------
