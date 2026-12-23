@@ -1,0 +1,48 @@
+name: Release
+
+# Releases main: tests it, tags it vX.Y.Z with its section of the changelog,
+# moves the major tag callers use (v1) and publishes a GitHub release. Merge the
+# changelog section first, then run this from the Actions tab.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, X.Y.Z, with its section in CHANGELOG.md
+        type: string
+        required: true
+      dry_run:
+        description: Only check it and print the notes
+        type: boolean
+        default: false
+
+# One at a time, and never cancelled halfway.
+concurrency:
+  group: release
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/test.yml
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Tag and publish
+        env:
+          VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          .github/release.sh

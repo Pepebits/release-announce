@@ -4,10 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  # release.yml runs these before it tags anything.
+  workflow_call:
 
 # A newer push to the same ref makes the older run's answer irrelevant.
 concurrency:
-  group: test-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -25,6 +27,9 @@ jobs:
       # what they produce.
       - name: Build and check the messages
         run: test/run.sh
+
+      - name: Check the release script
+        run: test/release.sh
 
   # The workflow itself, called as a caller does: that it finds its own
   # scripts and builds the message of a real tag. Nothing is sent.
@@ -49,4 +54,4 @@ jobs:
       - name: Lint the workflows
         run: |
           docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
-          docker run --rm -v "$PWD:/repo" -w /repo --entrypoint shellcheck rhysd/actionlint:1.7.12 scripts/*.sh
+          docker run --rm -v "$PWD:/repo" -w /repo --entrypoint shellcheck rhysd/actionlint:1.7.12 scripts/*.sh .github/release.sh

@@ -279,3 +279,9 @@ valid and invalid tags, buttons and options, the build step in a repository
 with real tags, and the send step against a stand-in `curl` for each fallback.
 It needs only `jq` 1.7, git and bash. CI runs it, calls the workflow itself with
 `dry_run`, and lints the workflows and scripts with actionlint and shellcheck.
+
+To release, rename `Unreleased` in the changelog to `## [X.Y.Z] - date`, with its
+link at the foot, and merge it. Then run the **Release** workflow from the
+Actions tab with that version: it runs the tests, creates the annotated tag and
+the GitHub release from that section, and moves `v1`, never to an older version.
+`dry_run` only checks and prints the notes. `test/release.sh` tests it.
