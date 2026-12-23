@@ -7,6 +7,24 @@ get every 1.x release as soon as it is tagged.
 
 ## [Unreleased]
 
+## [1.5.2] - 2026-12-23
+
+### Fixed
+
+- A timeout or a server error no longer posts the announcement up to four
+  times: the message may already be in the chat, so it is only sent again when
+  no connection was made or Telegram asks to wait.
+- Relative links (`[guide](docs/guide.md)`) point at the file on GitHub, at the
+  tag, and reference links (`[text][name]`) at their definition, instead of
+  showing as written.
+- A url with parentheses is no longer cut at the first one.
+- `<!-- comments -->` of several lines are left out of the notes.
+- `***bold italic***` and code between double backticks are read as such, and
+  an image becomes a link to it without a stray `!`.
+- A changelog with Windows line endings reads the same as any other.
+- Section emoji go by whole words, so "Address book" is not ✨ nor "Prefixes"
+  🐛, and a title that starts with an emoji keeps only its own.
+
 ## [1.5.1] - 2026-11-23
 
 ### Fixed
@@ -128,7 +146,8 @@ get every 1.x release as soon as it is tagged.
 - The install command, buttons, banner and footer are inputs, with
   `{version}`, `{minor}`, `{tag}` and `{repo_url}` placeholders.
 
-[Unreleased]: https://github.com/Pepebits/release-announce/compare/v1.5.1...HEAD
+[Unreleased]: https://github.com/Pepebits/release-announce/compare/v1.5.2...HEAD
+[1.5.2]: https://github.com/Pepebits/release-announce/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/Pepebits/release-announce/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/Pepebits/release-announce/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/Pepebits/release-announce/compare/v1.3.0...v1.4.0
